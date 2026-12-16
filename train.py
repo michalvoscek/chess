@@ -468,9 +468,11 @@ def main():
                             "t": now - started_at,
                         }
                     )
+                    epoch_done = step_in_epoch * batch_size + len(part)
                     print(
                         f"epoch {epoch + 1}/{args.epochs}  "
-                        f"samples {global_samples:,}  "
+                        f"total samples {global_samples:,}  "
+                        f"epoch progress {epoch_done:,} of {min(n, epoch_samples):,}  "
                         f"loss {mean_loss:.4f}  lr {current_lr:.2e}  "
                         f"{rate:,.0f} samples/s  "
                         f"ETA {format_duration(remaining / rate) if rate > 0 else 0}"
