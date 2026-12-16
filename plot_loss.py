@@ -4,8 +4,8 @@
 train.py appends one {"kind": "train", ...} row per progress window (~2 s)
 and {"kind": "eval", ...} rows at checkpoint cadence, both keyed by the
 cumulative number of samples trained.  This script renders the loss against
-that count: faint raw train rows, a thicker rolling-mean train line and a
-separate eval series.
+that count with faint raw train rows, a trailing mean over one million
+training samples and a separate eval series.
 
 Usage:
     python plot_loss.py
@@ -17,6 +17,7 @@ import json
 import os
 
 import matplotlib
+import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -46,8 +47,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--smooth",
         type=positive_int,
-        default=10,
-        help="rolling window over train rows (default: 10; 1 disables smoothing)",
+        help="override the default 1M-sample mean with a window of N train rows (1 disables smoothing)",
     )
     return parser.parse_args(argv)
 
@@ -72,6 +72,19 @@ def rolling_mean(values, window):
     return [sum(values[max(0, i - window + 1) : i + 1]) / len(values[max(0, i - window + 1) : i + 1]) for i in range(len(values))]
 
 
+def sample_rolling_mean(rows, window):
+    """Weight each logged mean by the samples it covers inside the window."""
+    samples, losses = np.asarray(rows, dtype=float).T
+    # History can start mid-run. Estimate the first interval from the next one.
+    start = max(0, samples[0] - (samples[1] - samples[0]))
+    edges = np.insert(samples, 0, start)
+    totals = np.insert(np.cumsum(losses * np.diff(edges)), 0, 0.0)
+    left = np.maximum(start, samples - window)
+    # Interpolate the cumulative loss when the window cuts through a row.
+    means = (totals[1:] - np.interp(left, edges, totals)) / (samples - left)
+    return list(zip(samples, means))
+
+
 def plot_rows(axis, rows, **kwargs):
     axis.plot([x for x, _ in rows], [y for _, y in rows], **kwargs)
 
@@ -87,9 +100,14 @@ def main():
     fig, axis = plt.subplots(figsize=(10, 6), dpi=150)
     if len(train_rows) >= 2:
         plot_rows(axis, train_rows, color="#94a3b8", linewidth=0.8, alpha=0.6, label="train")
-        if args.smooth > 1:
-            smooth = list(zip((x for x, _ in train_rows), rolling_mean([y for _, y in train_rows], args.smooth)))
-            plot_rows(axis, smooth, color="#2563eb", linewidth=1.8, label=f"train ({args.smooth}-row mean)")
+        if args.smooth != 1:
+            if args.smooth is None:
+                smooth = sample_rolling_mean(train_rows, 1_000_000)
+                label = "train (1M-sample mean)"
+            else:
+                smooth = list(zip((x for x, _ in train_rows), rolling_mean([y for _, y in train_rows], args.smooth)))
+                label = f"train ({args.smooth}-row mean)"
+            plot_rows(axis, smooth, color="#2563eb", linewidth=1.8, label=label)
     if eval_rows:
         plot_rows(
             axis,
