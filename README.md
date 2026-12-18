@@ -106,7 +106,7 @@ args:
 --epochs: n - how many times to go thru training data; with --resume, passes already completed in the checkpoint count toward n  
 --lr: r - schedule peak lr, the lr at 0 cumulative samples (default 0.0003); warmup 2000 steps then geometric decay  
 --lr-decay: lr multiplier per --lr-decay-samples of cumulative training (default 0.9; 1 keeps the lr constant)  
---lr-decay-samples: cumulative samples per --lr-decay multiplier (default 100000000)  
+--lr-decay-samples: cumulative samples per --lr-decay multiplier (default 50000000)\
 --wd: AdamW weight decay on weights and embeddings (default 0.1)  
 --batch-size: n (default 512)  
 --max-samples: cap training samples per epoch (default: all)  
@@ -183,7 +183,7 @@ args:
 AdamW
 
 Weight decay        0.1 (applied to weights + embeddings only; biases and RMSNorm gains excluded)
-Peak learning rate  3e-4 (linear warmup 2000 steps, then cosine to 3e-5)
+Peak learning rate  3e-4 (linear warmup for 2000 steps, then geometric decay by 10% every 50 million samples down to 3e-5)
 Gradient clipping   1
 
 ### Model
@@ -207,6 +207,11 @@ Readout is the `<QUERY>` hidden state; the output projection is tied to the
 history move embedding.
 
 ### Resuming after data changes
+
+`--resume` keeps the checkpoint's decay settings. To switch an older run to
+the faster schedule, use `python train.py --resume --lr-decay-samples 50000000`.
+The learning rate drops immediately because the new interval applies to
+all samples trained so far. The next checkpoint saves the new interval.
 
 When `data/train.bin` is replaced with new games, continue training from the
 old weights instead of random init.  If `data/meta.json`'s fingerprint

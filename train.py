@@ -55,7 +55,7 @@ BATCH_SIZE = 512
 WARMUP_STEPS = 2000
 MIN_LR_RATIO = 0.1
 LR_DECAY = 0.9
-LR_DECAY_SAMPLES = 100_000_000
+LR_DECAY_SAMPLES = 50_000_000
 EVAL_SAMPLES = 20_000
 KEEP_CHECKPOINTS = 2
 PROGRESS_INTERVAL = 2.0
@@ -99,7 +99,7 @@ def parse_args(argv=None):
         dest="lr_decay_samples",
         type=positive_int,
         default=None,
-        help="cumulative samples per --lr-decay multiplier (default: 100000000)",
+        help=f"cumulative samples per --lr-decay multiplier (default: {LR_DECAY_SAMPLES})",
     )
     parser.add_argument("--batch-size", type=positive_int, default=BATCH_SIZE)
     parser.add_argument(
