@@ -91,13 +91,16 @@ training and an error is shown for inference.
 
 ## Train
 
+Fresh and resumed runs use the [strength cache](#stockfish-strength-benchmark)
+included in the repository. No Stockfish installation is needed for training.
+
 ```bash
 python train.py
 ```
 
 Shuffles the sample order every epoch (a batch of 256 consecutive moves
 comes from ~6 whole games, which makes gradients useless without shuffling).
-Effective batch size 512 via gradient accumulation 2×256.
+Training, checkpoint loss and strength evaluation all use `--batch-size` (default 512).
 
 args:
 --epochs: n - how many times to go thru training data; with --resume, passes already completed in the checkpoint count toward n  
@@ -111,20 +114,68 @@ args:
 --resume: continue from the latest checkpoint in `checkpoints/`  
 --checkpoint-cadence: after how many samples a checkpoint is created
 
+### Stockfish strength benchmark
+
+Use the same held-out positions to measure move quality at **800, 1600 and
+2500 Elo**. These are inputs to the model. The benchmark does not assign
+the model a Lichess rating.
+
+Training and evaluation use the fixed `data/strength.npz` tracked in Git.
+It contains 1,000 distinct positions with at least two legal moves, their
+move histories and Stockfish 18 scores for every legal move at depth 10.
+Each regular and final checkpoint adds 3,000 model predictions (1,000
+positions at three Elo levels) without gradients or a running engine.
+
+To prepare a separate benchmark from your local `data/eval.bin`, use a
+[Stockfish executable](https://stockfishchess.org/download/) that supports
+`UCI_ShowWDL`. The script samples positions with seed 0 and analyses all
+legal moves using MultiPV. Use `--out` to keep the tracked benchmark unchanged.
+
+```bash
+python prepare_strength.py --stockfish /path/to/stockfish --out data/strength_local.npz
+```
+
+To use the included benchmark, run
+
+```bash
+python evaluate.py                      # print all four reports for the latest checkpoint
+python train.py --resume                # log loss and strength at checkpoints
+python plot_loss.py                     # plot both curves
+```
+
+Training appends one `strength` row per evaluation to
+`checkpoints/loss_history.jsonl`. The plot uses only rows matching the
+most recent cache fingerprint, so different test sets stay separate.
+
+Each position has equal weight. Within a position, each move is weighted by
+its legal-move softmax probability at temperature 1. This measures the
+expected result of sampling moves without adding sampling noise.
+
+| Metric | Definition |
+|---|---|
+| Average centipawn loss (ACPL) | Difference from Stockfish's first choice. Each move's evaluation is capped at ±1,000 centipawns, including forced mates. |
+| Expected score loss | Drop from the first choice in Stockfish's estimated win probability plus half the draw probability, from the mover's perspective. |
+| Blunder rate | Probability of losing at least 10 percentage points of expected score. |
+| Best move rate | Probability assigned to Stockfish's first choice. Higher is better for this metric, lower for the other three. |
+
 ### Loss history
 
 Every progress window (~2 s) appends the mean train loss and every
 checkpoint its eval loss to `checkpoints/loss_history.jsonl`, keyed by the
 cumulative number of samples trained.  Fresh runs start a new file,
-`--resume` appends to it.  Render the curve with:
+`--resume` appends to it. Render both curves with
 
 ```bash
-python plot_loss.py            # writes loss_curve.png
+python plot_loss.py
 ```
+
+This writes `plots/loss_curve.png` and `plots/strength_curve.png`. If an
+older history has no strength rows, the script writes the loss plot and
+reports that strength data is missing.
 
 args:
 --history: history file to plot (default: `checkpoints/loss_history.jsonl`)
---out: output image (default: `loss_curve.png`)
+--out: custom loss image path, e.g. `curve.png` also writes `curve_strength.png`
 --smooth: rolling window over train points, 1 disables (default: 10)  
 
 ### Optimizer
@@ -176,7 +227,8 @@ in the shards).  Only the move contributes (position fields get no target).
 python evaluate.py
 ```
 
-Reports on `data/eval.bin`:
+Evaluation uses `data/eval.bin` for the first three reports and requires
+the [strength cache](#stockfish-strength-benchmark) at `data/strength.npz` for the fourth.
 
 1. **Move-match** top-1 / top-3 / CE against held-out human moves, bucketed
    by the player's Elo.  Humans agree with other humans on roughly 40–55%
@@ -185,6 +237,8 @@ Reports on `data/eval.bin`:
    token overwritten.  A visible diagonal means the model uses Elo.
 3. **Elo KL probe** — mean `KL(p_low || p_high)` over legal moves.  Near
    zero means the model ignores Elo.
+4. **Stockfish strength** — average centipawn loss, expected score loss,
+   blunder rate and best move rate at 800, 1600 and 2500 Elo.
 
 args:
 --checkpoint: checkpoint file (default: latest)

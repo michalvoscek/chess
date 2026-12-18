@@ -1,5 +1,6 @@
 venv/
-data/
+**/data/*
+!/data/strength.npz
 __pycache__/
 checkpoints/
 plots/

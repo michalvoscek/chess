@@ -20,7 +20,8 @@ kept while the sample stream restarts at epoch 0, so the lr continues
 exactly where the cumulative curve left off.  Every progress window
 (~2 s) appends the mean train loss and every
 checkpoint its eval loss to checkpoints/loss_history.jsonl, keyed by the
-cumulative number of samples trained; plot it with plot_loss.py.
+cumulative number of samples trained.  Every regular and final checkpoint
+also logs strength using data/strength.npz.  Plot both with plot_loss.py.
 
 Usage:
     python train.py --epochs 1 --lr 3e-4 --device gpu:0
@@ -41,6 +42,7 @@ import torch
 
 from fen_codec import RECORD_DTYPE
 from model import ChessTransformer, ModelConfig, legal_move_loss, make_batch
+from strength import STRENGTH_PATH, StrengthBenchmark
 
 DATA_DIR = "data"
 CHECKPOINT_DIR = "checkpoints"
@@ -214,6 +216,14 @@ def append_history(row):
         file.write(json.dumps(row) + "\n")
 
 
+def log_checkpoint(path, samples, eval_loss, benchmark, model, batch_size):
+    print(f"checkpoint {path}  eval loss {eval_loss}")
+    if eval_loss is not None:
+        append_history({"kind": "eval", "samples": samples, "loss": eval_loss})
+    results = benchmark.evaluate(model, batch_size)
+    append_history({"kind": "strength", "samples": samples, **results})
+
+
 def clear_history():
     try:
         os.remove(LOSS_HISTORY_PATH)
@@ -258,15 +268,15 @@ def make_state(fingerprint, config, epoch, step_in_epoch, perm_seed, eval_loss, 
     }
 
 
-def evaluate_loss(model, device, records, legal_ids, offsets, autocast_enabled):
+def evaluate_loss(model, device, records, legal_ids, offsets, autocast_enabled, batch_size):
     count = min(EVAL_SAMPLES, len(records))
     indices = np.arange(count)
     total = 0.0
     seen = 0
     model.eval()
     with torch.no_grad():
-        for start in range(0, count, BATCH_SIZE):
-            part = indices[start : start + BATCH_SIZE]
+        for start in range(0, count, batch_size):
+            part = indices[start : start + batch_size]
             batch = make_batch(records[part], device)
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast_enabled):
                 logits = model(batch)
@@ -291,6 +301,7 @@ def main():
     signal.signal(signal.SIGTERM, handle_sigterm)
     args = parse_args()
     device = resolve_device(args.device)
+    benchmark = StrengthBenchmark(STRENGTH_PATH, device)
     torch.manual_seed(0)
 
     train_meta, train_records, train_legal, train_offsets = load_split(DATA_DIR, "train")
@@ -302,7 +313,8 @@ def main():
     if args.max_samples is not None:
         n = min(n, args.max_samples)
     fingerprint = train_meta["fingerprint"]
-    print(f"train samples: {len(train_records):,} (using {n:,})  eval samples: {len(eval_records):,}")
+    eval_count = len(eval_records) if eval_records is not None else 0
+    print(f"train samples: {len(train_records):,} (using {n:,})  eval samples: {eval_count:,}")
 
     with open(MOVES_PATH, "r", encoding="utf-8") as file:
         moves_fingerprint = json.load(file)["fingerprint"]
@@ -487,7 +499,7 @@ def main():
                     eval_loss = None
                     if eval_records is not None:
                         eval_loss = evaluate_loss(
-                            model, device, eval_records, eval_legal, eval_offsets, autocast_enabled
+                            model, device, eval_records, eval_legal, eval_offsets, autocast_enabled, batch_size
                         )
                     next_epoch = epoch
                     next_step = step_in_epoch + 1
@@ -502,11 +514,7 @@ def main():
                     path = save_checkpoint(model, optimizer, state)
                     prune_checkpoints()
                     last_saved_global = global_samples
-                    print(f"checkpoint {path}  eval loss {eval_loss}")
-                    if eval_loss is not None:
-                        append_history(
-                            {"kind": "eval", "samples": global_samples, "loss": eval_loss}
-                        )
+                    log_checkpoint(path, global_samples, eval_loss, benchmark, model, batch_size)
         resume_state = None
     except KeyboardInterrupt:
         print("\ninterrupted; saving checkpoint")
@@ -525,7 +533,7 @@ def main():
         eval_loss = None
         if eval_records is not None:
             eval_loss = evaluate_loss(
-                model, device, eval_records, eval_legal, eval_offsets, autocast_enabled
+                model, device, eval_records, eval_legal, eval_offsets, autocast_enabled, batch_size
             )
         state = make_state(
             fingerprint, config, args.epochs, 0, perm_seed,
@@ -535,11 +543,7 @@ def main():
         state["moves_fingerprint"] = moves_fingerprint
         path = save_checkpoint(model, optimizer, state)
         prune_checkpoints()
-        print(f"\ncheckpoint {path}  eval loss {eval_loss}")
-        if eval_loss is not None:
-            append_history(
-                {"kind": "eval", "samples": global_samples, "loss": eval_loss}
-            )
+        log_checkpoint(path, global_samples, eval_loss, benchmark, model, batch_size)
     print("training complete")
 
 

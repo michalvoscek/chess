@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Measure move-match quality and Elo fidelity of a trained checkpoint.
+"""Measure move-match quality, Elo fidelity and strength of a trained checkpoint.
 
-Three reports on data/eval.bin:
+The first three reports use data/eval.bin. The fourth uses data/strength.npz.
 
 1. Move-match top-1 / top-3 and cross entropy against the human move,
    bucketed by the Elo of the player to move.  Humans agree with other
@@ -10,6 +10,7 @@ Three reports on data/eval.bin:
    token overwritten.  A visible diagonal means the model uses Elo.
 3. Elo KL probe: mean KL(p_low || p_high) over legal moves on the same
    positions.  Values near zero mean the model ignores Elo.
+4. Strength against cached Stockfish analysis at 800, 1600 and 2500 Elo.
 
 Usage:
     python evaluate.py
@@ -23,6 +24,7 @@ import numpy as np
 import torch
 
 from model import ChessTransformer, ModelConfig, make_batch
+from strength import STRENGTH_PATH, StrengthBenchmark
 from train import (
     CHECKPOINT_DIR,
     DATA_DIR,
@@ -38,7 +40,7 @@ BUCKET_WIDTH = 2  # 200 Elo points
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Evaluate move-match and Elo fidelity")
+    parser = argparse.ArgumentParser(description="Evaluate move-match, Elo fidelity and strength")
     parser.add_argument("--checkpoint", help="checkpoint file (default: latest in checkpoints/)")
     parser.add_argument("--device", default="gpu:0", help="cpu or gpu:N (default: gpu:0)")
     parser.add_argument("--samples", type=int, default=20_000, help="eval samples for move-match (default: 20000)")
@@ -168,6 +170,7 @@ def main():
     if path is None:
         sys.exit(f"error: no checkpoint found in {CHECKPOINT_DIR}/")
     print(f"checkpoint {path}")
+    benchmark = StrengthBenchmark(STRENGTH_PATH, device)
     model = load_model(path, device)
 
     meta, records, legal_ids, offsets = load_split(DATA_DIR, "eval")
@@ -178,6 +181,7 @@ def main():
         model, records, legal_ids, offsets, device, autocast_enabled, args.batch_size, args.cross_elo_samples
     )
     kl_probe(model, records, legal_ids, offsets, device, autocast_enabled, args.batch_size, args.kl_samples)
+    benchmark.evaluate(model, args.batch_size)
 
 
 if __name__ == "__main__":
